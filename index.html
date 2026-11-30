@@ -35,6 +35,11 @@
       .status-panel div[data-state="working"]{color:var(--accent-strong)}
       .status-panel div[data-state="success"]{color:var(--success);font-weight:700}
       .status-panel div[data-state="error"]{color:var(--error);font-weight:700}
+      .column-options{display:flex;align-items:center;flex-wrap:wrap;gap:8px 24px;margin-top:14px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+      .column-options>span{color:var(--muted);font-weight:700}
+      .column-options label{display:inline-flex;align-items:center;gap:8px;min-height:36px;cursor:pointer}
+      .column-options input{width:17px;height:17px;margin:0;accent-color:var(--accent)}
+      .column-options label:has(input:disabled){cursor:wait;color:var(--muted)}
       .table-wrap{max-height:62vh;overflow:auto}
       table{width:max-content;min-width:100%;border-collapse:separate;border-spacing:0;font-size:13px}
       th,td{min-width:150px;max-width:420px;border-right:1px solid #e8edf1;border-bottom:1px solid #e8edf1;padding:8px 10px;text-align:left;vertical-align:top;white-space:nowrap}
@@ -63,6 +68,11 @@
         <div class="file-panel-head"><span>Selected files</span><button id="clearFiles" type="button" disabled>Clear</button></div>
         <ul id="fileList"></ul>
       </section>
+      <div class="column-options" role="group" aria-label="Optional columns">
+        <span>Optional columns</span>
+        <label><input id="includeContinent" type="checkbox" />Continent</label>
+        <label><input id="includeCity" type="checkbox" />City</label>
+      </div>
       <section class="status-panel" aria-live="polite">
         <div id="statusText" data-state="idle">Waiting for files</div>
         <button id="copyVisible" class="copy-button" type="button" hidden>Copy filtered rows</button>
@@ -74,7 +84,8 @@
     </main>
     <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
     <script>
-const headers=["VIN","Model","CC Date","Location","Sales Number","Tracking Number/order number","Company","Delivery adress","Ready to Shipped Date","Status","ETD","ATD","ETA","ATA"];
+const baseHeaders=["VIN","Model","CC Date","Location","Sales Number","Tracking Number/order number","Company","Delivery adress","Ready to Shipped Date","Status","ETD","ATD","ETA","ATA"];
+const optionalColumns=[{key:"continent",label:"Continent",candidates:["continent","洲"]},{key:"city",label:"City",candidates:["city","市"]}];
 const fieldMap={
   table1:{
     vin:["VIN码","vin","VIN","VIN number"],
@@ -91,17 +102,18 @@ const fieldMap={
     location:["清关港口","港口信息","目的港口","Location","Port Information"]
   }
 };
-let selectedFiles=[],rows=[],filters=headers.map(()=>""),filteredRows=[];
+let headers=[...baseHeaders],selectedFiles=[],rows=[],filters=headers.map(()=>""),filteredRows=[],loadedTables=null;
 const $=(id)=>document.querySelector(id);
 const dropZone=$("#dropZone"),fileInput=$("#fileInput"),fileName=$("#fileName"),fileList=$("#fileList"),clearFiles=$("#clearFiles"),generate=$("#generate"),statusText=$("#statusText"),copyVisible=$("#copyVisible"),resultPanel=$("#resultPanel"),rowCount=$("#rowCount"),clearFilters=$("#clearFilters"),resultTable=$("#resultTable");
+const includeContinent=$("#includeContinent"),includeCity=$("#includeCity");
 function normalizeHeader(value){return String(value??"").trim().replace(/[’']/g,"").replace(/[^a-z0-9\u4e00-\u9fa5]+/gi,"").toLowerCase()}
 function normalizeKey(value){return String(value??"").trim().toUpperCase()}
 function cleanCell(value){if(value===null||value===undefined)return"";return String(value).replace(/[\t\r\n]+/g," ").trim()}
 function isBlank(value){return cleanCell(value)===""}
 function setStatus(message,state="idle"){statusText.textContent=message;statusText.dataset.state=state}
-function updateControls(){generate.disabled=selectedFiles.length<2;clearFiles.disabled=selectedFiles.length===0;dropZone.classList.toggle("has-file",selectedFiles.length>0);fileName.textContent=selectedFiles.length?`${selectedFiles.length} files`:"No files selected"}
+function updateControls(){includeContinent.disabled=false;includeCity.disabled=false;generate.disabled=selectedFiles.length<2;clearFiles.disabled=selectedFiles.length===0;dropZone.classList.toggle("has-file",selectedFiles.length>0);fileName.textContent=selectedFiles.length?`${selectedFiles.length} files`:"No files selected"}
 function renderFiles(){fileList.replaceChildren();for(const file of selectedFiles){const item=document.createElement("li");item.textContent=file.name;fileList.append(item)}updateControls()}
-function resetResult(){rows=[];filters=headers.map(()=>"");filteredRows=[];resultPanel.hidden=true;copyVisible.hidden=true;resultTable.replaceChildren();rowCount.textContent="0 rows"}
+function resetResult(clearSource=true){if(clearSource)loadedTables=null;rows=[];filters=headers.map(()=>"");filteredRows=[];resultPanel.hidden=true;copyVisible.hidden=true;resultTable.replaceChildren();rowCount.textContent="0 rows"}
 function fileKey(file){return `${file.name}:${file.size}:${file.lastModified}`}
 function addFiles(fileSource){const incoming=[...(fileSource??[])].filter(file=>file.name.toLowerCase().endsWith(".xlsx"));if(!incoming.length){setStatus("Only .xlsx files are supported","error");return}const existing=new Set(selectedFiles.map(fileKey));for(const file of incoming){const key=fileKey(file);if(!existing.has(key)){selectedFiles.push(file);existing.add(key)}}resetResult();renderFiles();setStatus(selectedFiles.length>=2?"Ready to generate":"Waiting for files")}
 function buildHeaderIndex(row){const index=new Map();row.forEach((header,i)=>{const normalized=normalizeHeader(header);if(normalized)index.set(normalized,i)});return index}
@@ -124,14 +136,42 @@ async function readWorkbook(file){if(!file.name.toLowerCase().endsWith(".xlsx"))
 function assertUnique(workbookRows,vinIndex,sourceName){const seen=new Set(),duplicates=[],blanks=[];workbookRows.forEach((row,rowIndex)=>{const vin=normalizeKey(row[vinIndex]);if(!vin)blanks.push(`row ${rowIndex+2}`);else if(seen.has(vin))duplicates.push(vin);else seen.add(vin)});if(blanks.length)throw new Error(`${sourceName} has blank VIN values: ${blanks.slice(0,20).join("; ")}`);if(duplicates.length)throw new Error(`${sourceName} has duplicate VIN values and cannot be matched safely: ${[...new Set(duplicates)].join(", ")}`)}
 function assertRequired(workbookRows,fields,sourceName){const missing=[];workbookRows.forEach((row,rowIndex)=>{for(const field of fields){if(isBlank(row[field.index]))missing.push(`row ${rowIndex+2} ${field.label}`)}});if(missing.length)throw new Error(`${sourceName} has blank required fields: ${missing.slice(0,20).join("; ")}`)}
 function assertCompanyNames(workbookRows,companyIndex){const codes=[];workbookRows.forEach((row,rowIndex)=>{const value=cleanCell(row[companyIndex]);if(/^[A-Z]{3}\d{4,}$/i.test(value))codes.push(`row ${rowIndex+2}: ${value}`)});if(codes.length)throw new Error(`Company contains a receiving-unit code, not a company name. Export the Invoice Issuer column with company names: ${codes.slice(0,20).join("; ")}`)}
-function buildOutput(table1,table2){const table1Index=buildHeaderIndex(table1.headers),table2Index=buildHeaderIndex(table2.headers);const t1={vin:requireColumn(table1Index,fieldMap.table1.vin,"Shipping order file"),salesNumber:requireColumn(table1Index,fieldMap.table1.salesNumber,"Shipping order file"),trackingNumber:requireColumn(table1Index,fieldMap.table1.trackingNumber,"Shipping order file"),company:requireColumn(table1Index,fieldMap.table1.company,"Shipping order file"),deliveryAddress:requireColumn(table1Index,fieldMap.table1.deliveryAddress,"Shipping order file"),readyToShipDate:requireColumn(table1Index,fieldMap.table1.readyToShipDate,"Shipping order file")};const t2={vin:requireColumn(table2Index,fieldMap.table2.vin,"Vehicle information file"),model:requireColumn(table2Index,fieldMap.table2.model,"Vehicle information file"),ccDate:requireColumn(table2Index,fieldMap.table2.ccDate,"Vehicle information file"),locationColumns:fieldMap.table2.location.map(candidate=>table2Index.get(normalizeHeader(candidate))).filter(index=>index!==undefined)};if(!t2.locationColumns.length)throw new Error(`Vehicle information file is missing required column: ${fieldMap.table2.location.join(" / ")}`);assertUnique(table1.rows,t1.vin,"Shipping order file");assertUnique(table2.rows,t2.vin,"Vehicle information file");assertRequired(table1.rows,[{label:"VIN",index:t1.vin},{label:"Sales Order Number",index:t1.salesNumber},{label:"Shipping Order Number",index:t1.trackingNumber},{label:"Company",index:t1.company},{label:"Pick-up address",index:t1.deliveryAddress},{label:"Shipping Order Generation Time",index:t1.readyToShipDate}],"Shipping order file");assertRequired(table2.rows,[{label:"VIN",index:t2.vin},{label:"Series Name",index:t2.model}],"Vehicle information file");assertCompanyNames(table1.rows,t1.company);const vehicleByVin=new Map(table2.rows.map(row=>[normalizeKey(row[t2.vin]),row]));const missing=[];const output=table1.rows.map(row=>{const vin=normalizeKey(row[t1.vin]);const vehicle=vehicleByVin.get(vin);if(!vehicle)missing.push(row[t1.vin]);return[cleanCell(row[t1.vin]),cleanCell(vehicle?.[t2.model]),normalizeDateText(vehicle?.[t2.ccDate],false),cleanCell(vehicle?firstPresent(vehicle,t2.locationColumns):""),cleanCell(row[t1.salesNumber]),cleanCell(row[t1.trackingNumber]),cleanCell(row[t1.company]),cleanCell(row[t1.deliveryAddress]),normalizeDateText(row[t1.readyToShipDate],true),"","","","",""]});if(missing.length)throw new Error(`Vehicle information file is missing these VINs: ${missing.slice(0,20).join(", ")}`);return output}
+function buildBaseOutput(table1,table2){const table1Index=buildHeaderIndex(table1.headers),table2Index=buildHeaderIndex(table2.headers);const t1={vin:requireColumn(table1Index,fieldMap.table1.vin,"Shipping order file"),salesNumber:requireColumn(table1Index,fieldMap.table1.salesNumber,"Shipping order file"),trackingNumber:requireColumn(table1Index,fieldMap.table1.trackingNumber,"Shipping order file"),company:requireColumn(table1Index,fieldMap.table1.company,"Shipping order file"),deliveryAddress:requireColumn(table1Index,fieldMap.table1.deliveryAddress,"Shipping order file"),readyToShipDate:requireColumn(table1Index,fieldMap.table1.readyToShipDate,"Shipping order file")};const t2={vin:requireColumn(table2Index,fieldMap.table2.vin,"Vehicle information file"),model:requireColumn(table2Index,fieldMap.table2.model,"Vehicle information file"),ccDate:requireColumn(table2Index,fieldMap.table2.ccDate,"Vehicle information file"),locationColumns:fieldMap.table2.location.map(candidate=>table2Index.get(normalizeHeader(candidate))).filter(index=>index!==undefined)};if(!t2.locationColumns.length)throw new Error(`Vehicle information file is missing required column: ${fieldMap.table2.location.join(" / ")}`);assertUnique(table1.rows,t1.vin,"Shipping order file");assertUnique(table2.rows,t2.vin,"Vehicle information file");assertRequired(table1.rows,[{label:"VIN",index:t1.vin},{label:"Sales Order Number",index:t1.salesNumber},{label:"Shipping Order Number",index:t1.trackingNumber},{label:"Company",index:t1.company},{label:"Pick-up address",index:t1.deliveryAddress},{label:"Shipping Order Generation Time",index:t1.readyToShipDate}],"Shipping order file");assertRequired(table2.rows,[{label:"VIN",index:t2.vin},{label:"Series Name",index:t2.model}],"Vehicle information file");assertCompanyNames(table1.rows,t1.company);const vehicleByVin=new Map(table2.rows.map(row=>[normalizeKey(row[t2.vin]),row]));const missing=[];const output=table1.rows.map(row=>{const vin=normalizeKey(row[t1.vin]);const vehicle=vehicleByVin.get(vin);if(!vehicle)missing.push(row[t1.vin]);return[cleanCell(row[t1.vin]),cleanCell(vehicle?.[t2.model]),normalizeDateText(vehicle?.[t2.ccDate],false),cleanCell(vehicle?firstPresent(vehicle,t2.locationColumns):""),cleanCell(row[t1.salesNumber]),cleanCell(row[t1.trackingNumber]),cleanCell(row[t1.company]),cleanCell(row[t1.deliveryAddress]),normalizeDateText(row[t1.readyToShipDate],true),"","","","",""]});if(missing.length)throw new Error(`Vehicle information file is missing these VINs: ${missing.slice(0,20).join(", ")}`);return output}
+function selectedOptionalColumns(selection){return optionalColumns.filter(column=>selection[column.key])}
+function getOutputHeaders(selection={}){return[...baseHeaders.slice(0,7),...selectedOptionalColumns(selection).map(column=>column.label),...baseHeaders.slice(7)]}
+function buildOutput(table1,table2,selection={}){
+  const output=buildBaseOutput(table1,table2);
+  const columns=selectedOptionalColumns(selection);
+  if(!columns.length)return output;
+  const index=buildHeaderIndex(table1.headers);
+  const indexes=columns.map(column=>requireColumn(index,column.candidates,"Shipping order file"));
+  // Base output preserves shipping-row order, so optional values stay on the same VIN.
+  return output.map((row,i)=>[...row.slice(0,7),...indexes.map(column=>cleanCell(table1.rows[i][column])),...row.slice(7)]);
+}
+function readOptionalSelection(){return{continent:includeContinent.checked,city:includeCity.checked}}
+function refreshOutput(){
+  if(!loadedTables)return;
+  const previousFilters=new Map(headers.map((header,i)=>[header,filters[i]]));
+  try{
+    const selection=readOptionalSelection();
+    const nextRows=buildOutput(loadedTables.table1,loadedTables.table2,selection);
+    headers=getOutputHeaders(selection);
+    rows=nextRows;
+    filters=headers.map(header=>previousFilters.get(header)??"");
+    renderTable();
+    setStatus(`Generated ${rows.length} rows`,"success");
+  }catch(error){
+    resetResult(false);
+    setStatus(error instanceof Error?error.message:"Generation failed","error");
+  }
+}
 function rowMatches(row){return filters.every((filter,index)=>{const needle=filter.trim().toLowerCase();return !needle||cleanCell(row[index]).toLowerCase().includes(needle)})}
 function renderTable(){filteredRows=rows.filter(rowMatches);resultTable.replaceChildren();const thead=document.createElement("thead"),headerRow=document.createElement("tr"),filterRow=document.createElement("tr");headers.forEach((header,index)=>{const headerCell=document.createElement("th");headerCell.textContent=header;headerRow.append(headerCell);const filterCell=document.createElement("th"),input=document.createElement("input");input.type="search";input.placeholder="Filter";input.value=filters[index];input.setAttribute("aria-label",`${header} filter`);input.addEventListener("input",()=>{filters[index]=input.value;renderTable()});filterCell.append(input);filterRow.append(filterCell)});thead.append(headerRow,filterRow);resultTable.append(thead);const tbody=document.createElement("tbody");for(const row of filteredRows){const tr=document.createElement("tr");row.forEach(value=>{const td=document.createElement("td");td.textContent=cleanCell(value);tr.append(td)});tbody.append(tr)}resultTable.append(tbody);rowCount.textContent=`Showing ${filteredRows.length} / ${rows.length} rows`;resultPanel.hidden=false;copyVisible.hidden=false}
 function toTsv(tableHeaders,tableRows){return[tableHeaders,...tableRows].map(row=>row.map(cleanCell).join("\t")).join("\n")}
 function escapeHtml(value){return cleanCell(value).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;")}
 function toHtmlTable(tableHeaders,tableRows){const cellStyle="font-family: 'Trebuchet MS', Arial, sans-serif; mso-number-format:'\\@';";const head=tableHeaders.map(header=>`<th style="${cellStyle} font-weight:700;">${escapeHtml(header)}</th>`).join("");const body=tableRows.map(row=>`<tr>${row.map(value=>`<td style="${cellStyle}">${escapeHtml(value)}</td>`).join("")}</tr>`).join("");return`<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`}
 async function copyRows(tableHeaders,tableRows){const text=toTsv(tableHeaders,tableRows);if(navigator.clipboard?.write&&window.ClipboardItem){await navigator.clipboard.write([new ClipboardItem({"text/html":new Blob([toHtmlTable(tableHeaders,tableRows)],{type:"text/html"}),"text/plain":new Blob([text],{type:"text/plain"})})]);return}await navigator.clipboard.writeText(text)}
-async function generateRows(){if(selectedFiles.length<2)return;generate.disabled=true;resetResult();setStatus("Validating and generating","working");try{const workbooks=await Promise.all(selectedFiles.map(readWorkbook));const withRoles=workbooks.map(workbook=>({...workbook,role:detectRole(workbook)}));const table1=withRoles.find(workbook=>workbook.role==="table1");const table2=withRoles.find(workbook=>workbook.role==="table2");if(!table1||!table2){const detected=withRoles.map(workbook=>`${workbook.fileName} (${workbook.role}: ${workbook.headers.slice(0,8).join(" | ")})`).join("; ");throw new Error(`Missing ${[!table1?"shipping order file":"",!table2?"vehicle information file":""].filter(Boolean).join(" and ")}. Detected: ${detected}`)}rows=buildOutput(table1,table2);filters=headers.map(()=>"");renderTable();setStatus(`Generated ${rows.length} rows`,"success")}catch(error){setStatus(error instanceof Error?error.message:"Generation failed","error")}finally{updateControls()}}
+async function generateRows(){if(selectedFiles.length<2)return;generate.disabled=true;includeContinent.disabled=true;includeCity.disabled=true;resetResult();setStatus("Validating and generating","working");try{const workbooks=await Promise.all(selectedFiles.map(readWorkbook));const withRoles=workbooks.map(workbook=>({...workbook,role:detectRole(workbook)}));const table1=withRoles.find(workbook=>workbook.role==="table1");const table2=withRoles.find(workbook=>workbook.role==="table2");if(!table1||!table2){const detected=withRoles.map(workbook=>`${workbook.fileName} (${workbook.role}: ${workbook.headers.slice(0,8).join(" | ")})`).join("; ");throw new Error(`Missing ${[!table1?"shipping order file":"",!table2?"vehicle information file":""].filter(Boolean).join(" and ")}. Detected: ${detected}`)}loadedTables={table1,table2};refreshOutput()}catch(error){setStatus(error instanceof Error?error.message:"Generation failed","error")}finally{updateControls()}}
 fileInput.addEventListener("change",()=>{addFiles(fileInput.files);fileInput.value=""});
 dropZone.addEventListener("dragover",event=>{event.preventDefault();dropZone.classList.add("is-dragging")});
 dropZone.addEventListener("dragleave",()=>dropZone.classList.remove("is-dragging"));
@@ -140,6 +180,8 @@ clearFiles.addEventListener("click",()=>{selectedFiles=[];resetResult();renderFi
 clearFilters.addEventListener("click",()=>{filters=headers.map(()=>"");renderTable()});
 copyVisible.addEventListener("click",async()=>{await copyRows(headers,filteredRows);setStatus(`Copied ${filteredRows.length} rows`,"success")});
 generate.addEventListener("click",generateRows);
+includeContinent.addEventListener("change",refreshOutput);
+includeCity.addEventListener("change",refreshOutput);
 renderFiles();
     </script>
   </body>
